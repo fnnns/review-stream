@@ -1,4 +1,5 @@
 export type ProviderKind = "openai" | "mock";
+export type AutoPauseLevel = "off" | "high" | "medium";
 
 export interface ReviewConfig {
   provider: ProviderKind;
@@ -10,6 +11,10 @@ export interface ReviewConfig {
   maxTokens: number;
   requestTimeoutMs: number;
   newFileLanguage: string;
+  planFirst: boolean;
+  showGraphOnStart: boolean;
+  autoPauseOnRisk: AutoPauseLevel;
+  llmRiskReview: boolean;
 }
 
 export const DEFAULT_CONFIG: ReviewConfig = {
@@ -22,6 +27,10 @@ export const DEFAULT_CONFIG: ReviewConfig = {
   maxTokens: 0,
   requestTimeoutMs: 120_000,
   newFileLanguage: "typescript",
+  planFirst: true,
+  showGraphOnStart: true,
+  autoPauseOnRisk: "high",
+  llmRiskReview: false,
 };
 
 export const SECRET_KEY = "reviewStream.apiKey";
@@ -37,7 +46,15 @@ export function parseReviewConfig(raw: Partial<Record<keyof ReviewConfig, unknow
     maxTokens: positiveNumber(raw.maxTokens, 0, 0, 200_000),
     requestTimeoutMs: positiveNumber(raw.requestTimeoutMs, DEFAULT_CONFIG.requestTimeoutMs, 1000, 600_000),
     newFileLanguage: nonEmptyString(raw.newFileLanguage, DEFAULT_CONFIG.newFileLanguage),
+    planFirst: raw.planFirst !== false,
+    showGraphOnStart: raw.showGraphOnStart !== false,
+    autoPauseOnRisk: parseAutoPause(raw.autoPauseOnRisk),
+    llmRiskReview: raw.llmRiskReview === true,
   };
+}
+
+function parseAutoPause(value: unknown): AutoPauseLevel {
+  return value === "off" || value === "medium" || value === "high" ? value : DEFAULT_CONFIG.autoPauseOnRisk;
 }
 
 function nonEmptyString(value: unknown, fallback: string): string {

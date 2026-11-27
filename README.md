@@ -12,6 +12,8 @@ Review Stream writes model output into the editor at a pace you choose, so you c
 - 暂停期间可以随意编辑。一旦文档发生变化，未写入的缓冲区会被丢掉。继续时，扩展把**原始指令 + 当前文件**发给模型，并要求它只输出插入点之后的续写。
 - 模型如果把光标前的内容又重复了一遍，扩展会剥掉这段重叠，只把真正的新文本插进去。光标后面已经存在的文本如果被模型抄到回复末尾，也会被去掉。
 - AI 写入、且你还没改过的范围会用背景色标出来。你改过的地方不再高亮，方便区分哪些是模型写的、哪些是你改的。
+- **架构图**。生成前先向模型要一份 JSON 计划，同时解析当前文件和工作区里的函数、类和 import。图会在旁边的面板里跟着写字更新，正在写的节点高亮，点一下就跳到对应代码。
+- **风险提示**。本地规则实时标出硬编码密钥、eval/exec、命令注入、SQL 拼接、不安全反序列化、关闭 TLS 校验、空 catch、删文件、网络请求和安装依赖。编辑器里有底色和悬停说明，Problems 面板里也有诊断。节点上会带上风险等级。默认在出现 **high** 风险时自动暂停，可以关掉。
 - API Key 存在 VS Code 的 **Secret Storage** 里，不会写进设置文件。
 - 内置 **mock** 提供方，不需要密钥就能试用暂停、速度和续写。
 
@@ -22,7 +24,9 @@ Review Stream writes model output into the editor at a pace you choose, so you c
 3. 打开一个文件，把光标放在要插入的位置。
 4. 打开活动栏里的 **Review Stream**，写下指令，点 **Generate**。也可以按 `Ctrl+Alt+G`。
 5. 拖动速度滑块，或按 `Ctrl+Alt+=` / `Ctrl+Alt+-`。按 `Ctrl+Alt+;` 暂停，改几行已经出现的代码，再按一次继续。
-6. 状态栏会显示 `generating` / `paused` / `done` 以及当前速度。点击状态栏可以暂停或继续；空闲时点击会打开侧边栏。
+6. 开始后会先出现架构图（`Ctrl+Alt+M` 可再打开）。Mock 的计划里有 `reviewedResult` 和 `loadConfig`。代码写到哪个函数，对应节点就标成 writing。点节点会跳到那个函数。
+7. Mock 示例里有一行假的 `apiKey`。默认 `reviewStream.autoPauseOnRisk` 是 `high`，写到这行会自动暂停，编辑器里标红，Problems 里能看到说明。想看完整示例不被打断，把这项设为 `off`。
+8. 状态栏会显示 `generating` / `paused` / `done` 以及当前速度。点击状态栏可以暂停或继续；空闲时点击会打开侧边栏。
 
 Mock 在续写时会故意重复文件末尾的一小段。正常情况下你不会在编辑器里看到这段重复，它会在写入前被剥掉。日志在输出面板的 **Review Stream** 频道（命令 **Review Stream: Show Output**）。
 
@@ -62,6 +66,10 @@ npx vsce package --allow-missing-repository -o review-stream.vsix
 | `reviewStream.maxTokens` | `0` | 大于 0 时作为 `max_tokens` 发送；0 表示不传 |
 | `reviewStream.requestTimeoutMs` | `120000` | 单次请求超时 |
 | `reviewStream.newFileLanguage` | `typescript` | 「新建文件」使用的语言 id |
+| `reviewStream.planFirst` | `true` | 写代码前先要一份 JSON 架构计划 |
+| `reviewStream.showGraphOnStart` | `true` | 开始生成时在旁边打开架构图 |
+| `reviewStream.autoPauseOnRisk` | `high` | 新风险达到该级别时暂停。`medium` 含 high，`off` 不暂停 |
+| `reviewStream.llmRiskReview` | `false` | 生成结束后再让模型做一次风险说明。也可以随时跑命令 |
 
 兼容任何提供 `/chat/completions` 流式接口的服务，例如 OpenAI、OpenRouter、LM Studio、vLLM，以及 Ollama 的 OpenAI 端点（`http://localhost:11434/v1`）。请求头是 `Authorization: Bearer <apiKey>`。
 
@@ -90,6 +98,9 @@ npx vsce package --allow-missing-repository -o review-stream.vsix
 | Review Stream: Clear API Key |  | 删除密钥 |
 | Review Stream: Clear AI Highlights |  | 清除高亮 |
 | Review Stream: Show Output |  | 打开日志 |
+| Review Stream: Show Architecture | `Ctrl+Alt+M` | 打开或聚焦架构图 |
+| Review Stream: Rescan Workspace For Graph |  | 重新扫描工作区源码，补进图里 |
+| Review Stream: Run LLM Risk Review |  | 把已生成片段再送给模型，补充风险说明 |
 
 速度档位是 10、20、40、80、150、300、600、1200、2400、5000 字符/秒。侧边栏滑块可以取中间值（10–2000）。每次写入是一次独立的撤销步骤，所以生成过程中按一次撤销会先停住，再逐段撤回。
 
@@ -148,6 +159,46 @@ npx vsce package --allow-missing-repository -o review-stream.vsix
 
 提供方接口在 `src/provider/types.ts`。现在有 OpenAI 兼容实现和 mock。以后要加 Anthropic，只要再实现一个 `stream()` 返回文本增量的类，会话和编辑器不用改。
 
+## 架构图
+
+生成开始时（`reviewStream.planFirst` 为 true）先发一次只要求 JSON 的请求，描述将要写的文件、函数和调用关系。解析失败也不影响后面写代码。
+
+图的另一半来自本地解析，不调用模型：
+
+- 当前文档里的 `function` / `class` / `def`，以及 import、函数之间的调用
+- 工作区里最多 30 个源文件（跳过 `node_modules`、`dist`、`out`），用 **Review Stream: Rescan Workspace For Graph** 可以重扫
+
+每个文件是一列，函数和类排在文件下面。状态：
+
+- 虚线 **planned**：计划里有，代码里还没出现
+- 实线 **present**：已经解析到
+- 描边 **writing**：光标（已写入文本的末尾）正落在这个符号里
+
+风险会涂到覆盖这段代码的节点上，high 为红，medium 为黄。点击节点：若路径在工作区里就打开那个文件，否则留在正在生成的文档，并跳到符号起始位置。
+
+## 风险提示
+
+规则在 `src/risk/rules.ts`，只扫**这次生成的区间**，注释里的字不算。每写一块就重新扫。
+
+| 规则 | 默认级别 | 看什么 |
+| --- | --- | --- |
+| `hardcoded-secret` | high | 赋值里的长密钥、`AKIA…`、私钥头。`changeme`、`example`、`process.env` 不算 |
+| `eval-exec` | high | `eval(`、`new Function(`、Python 的 `exec(` |
+| `shell-injection` | high | `execSync`、`child_process.exec`、`os.system`、`shell=True`、`Runtime.exec` |
+| `sql-concat` | high | 同一行里 SQL 关键字和字符串拼接 |
+| `unsafe-deserialize` | high | `pickle.loads`、`yaml.load`（不含 `safe_load`）、`unserialize`、`readObject` |
+| `tls-verify-disabled` | high | `rejectUnauthorized: false`、`verify=False`、`NODE_TLS_REJECT_UNAUTHORIZED=0` |
+| `file-deletion` | high / medium | `rm -rf`、`rmtree` 为 high；`unlink`、`os.remove` 为 medium |
+| `exception-swallow` | medium | 空 `catch`、`except: pass` |
+| `network-call` | medium | `fetch`、`axios`、`requests.*`、`http.request` |
+| `dependency-install` | medium | `npm install`、`pip install`、`go get` 等 |
+
+命中后三处同时出现：文字底色、悬停说明、Problems 诊断（high 是 Error，medium 是 Warning）。来源是 `Review Stream`。
+
+`reviewStream.autoPauseOnRisk` 默认 `high`。同一次生成里，同一处风险只自动暂停一次；你改完再继续，新的位置仍会再暂停。Mock 示例故意包含一把假密钥，所以默认会在 `loadConfig` 处停住。
+
+可选的模型复查（`reviewStream.llmRiskReview`，或命令 **Run LLM Risk Review**）把已生成片段再送一次，要求只返回 JSON 说明。这些说明和本地规则叠在一起，偏移对不上的会被丢掉。
+
 ## 开发与测试
 
 ```bash
@@ -165,6 +216,8 @@ npm run compile
 - 生成区域与 AI 高亮区间如何跟随编辑
 - 暂停后的三种继续计划：接着写缓冲、从编辑后的文件续写、已经完成
 - SSE 解析和 OpenAI 兼容客户端（用假的 `fetch`）
+- 风险规则：密钥、eval、命令执行、SQL 拼接、反序列化、TLS、空 catch、删文件、网络、装包；占位符和注释不误报；自动暂停的级别
+- 架构图：从源码抽出函数和调用，解析计划 JSON，写入过程中切换当前节点，并把风险标到节点上
 
 核心逻辑在 `src/session/` 和 `src/promptFormat.ts`，不依赖 `vscode` 模块，所以这些测试可以在普通 Node 里跑。
 
@@ -181,12 +234,15 @@ src/session/sanitize.ts    流式去重、围栏和套话
 src/session/session.ts     暂停 / 编辑 / 继续的状态
 src/session/ranges.ts      偏移与高亮区间
 src/provider/openai.ts     OpenAI 兼容流式客户端
-src/provider/mock.ts       本地试用
+src/provider/mock.ts       本地试用（含一份带风险示例的计划）
+src/graph/                 计划、源码解析、布局、图表面板
+src/risk/rules.ts          本地风险规则
+src/insights.ts            把当前文本收成图和风险列表
 ```
 
 ## English
 
-Review Stream streams an OpenAI-compatible chat completion into the editor through a speed-limited buffer. Pause aborts the HTTP request. Edits discard anything not yet written. Resume sends the original instruction plus the current file and asks for only the continuation, then strips a duplicated prefix or a copied suffix. Set `reviewStream.provider` to `mock` to try it without a key, or run **Review Stream: Set API Key** and point `reviewStream.baseUrl` / `reviewStream.model` at any `/chat/completions` server. Press F5 to launch the extension host, or `npx vsce package --allow-missing-repository` to build a VSIX. `npm test` runs the buffer, speed, overlap, and continuation tests.
+Review Stream streams an OpenAI-compatible chat completion into the editor through a speed-limited buffer. Pause aborts the HTTP request. Edits discard anything not yet written. Resume sends the original instruction plus the current file and asks for only the continuation, then strips a duplicated prefix or a copied suffix. A side panel shows an architecture graph from a JSON plan plus a local parse of the file and workspace; the node under the cursor is highlighted and clickable. Local rules flag risky spans with decorations, hovers, and Problems entries, and can pause on high severity. Set `reviewStream.provider` to `mock` to try it without a key (the sample includes a fake API key so the default auto-pause fires), or run **Review Stream: Set API Key** and point `reviewStream.baseUrl` / `reviewStream.model` at any `/chat/completions` server. Press F5 to launch the extension host, or `npx vsce package --allow-missing-repository` to build a VSIX. `npm test` covers the buffer, speed, overlap, continuation, risk rules, and graph.
 
 ## License
 

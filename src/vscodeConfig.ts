@@ -13,6 +13,10 @@ export function readWorkspaceConfig(): ReviewConfig {
     maxTokens: config.get("maxTokens"),
     requestTimeoutMs: config.get("requestTimeoutMs"),
     newFileLanguage: config.get("newFileLanguage"),
+    planFirst: config.get("planFirst"),
+    showGraphOnStart: config.get("showGraphOnStart"),
+    autoPauseOnRisk: config.get("autoPauseOnRisk"),
+    llmRiskReview: config.get("llmRiskReview"),
   });
 }
 

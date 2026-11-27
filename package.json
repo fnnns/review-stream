@@ -2,7 +2,7 @@
   "name": "review-stream",
   "displayName": "Review Stream",
   "description": "Review AI-generated code while it streams into the editor. Pause, edit, and resume without losing your changes.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "review-stream",
   "license": "MIT",
   "engines": {
@@ -35,7 +35,10 @@
     "onCommand:reviewStream.setApiKey",
     "onCommand:reviewStream.clearApiKey",
     "onCommand:reviewStream.clearHighlights",
-    "onCommand:reviewStream.showOutput"
+    "onCommand:reviewStream.showOutput",
+    "onCommand:reviewStream.showGraph",
+    "onCommand:reviewStream.rescanWorkspace",
+    "onCommand:reviewStream.reviewRisks"
   ],
   "contributes": {
     "viewsContainers": {
@@ -117,6 +120,20 @@
       {
         "command": "reviewStream.showOutput",
         "title": "Review Stream: Show Output"
+      },
+      {
+        "command": "reviewStream.showGraph",
+        "title": "Review Stream: Show Architecture",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "reviewStream.rescanWorkspace",
+        "title": "Review Stream: Rescan Workspace For Graph"
+      },
+      {
+        "command": "reviewStream.reviewRisks",
+        "title": "Review Stream: Run LLM Risk Review",
+        "icon": "$(warning)"
       }
     ],
     "keybindings": [
@@ -160,6 +177,12 @@
         "command": "reviewStream.toggleInstant",
         "key": "ctrl+alt+i",
         "mac": "ctrl+alt+i",
+        "when": "editorTextFocus || focusedView == 'reviewStream.sidebar'"
+      },
+      {
+        "command": "reviewStream.showGraph",
+        "key": "ctrl+alt+m",
+        "mac": "ctrl+alt+m",
         "when": "editorTextFocus || focusedView == 'reviewStream.sidebar'"
       }
     ],
@@ -217,6 +240,27 @@
           "type": "string",
           "default": "typescript",
           "description": "Language id used when starting generation in a new untitled file."
+        },
+        "reviewStream.planFirst": {
+          "type": "boolean",
+          "default": true,
+          "description": "Ask the model for a JSON architecture plan before writing code. The graph also updates from the files themselves."
+        },
+        "reviewStream.showGraphOnStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Open the architecture graph beside the editor when a generation starts."
+        },
+        "reviewStream.autoPauseOnRisk": {
+          "type": "string",
+          "enum": ["off", "high", "medium"],
+          "default": "high",
+          "description": "Pause generation when a new local risk finding reaches this severity. medium also pauses on high."
+        },
+        "reviewStream.llmRiskReview": {
+          "type": "boolean",
+          "default": false,
+          "description": "After generation finishes, ask the model for extra risk notes. You can also run Review Stream: Run LLM Risk Review."
         }
       }
     },
@@ -228,6 +272,33 @@
           "dark": "#3d7ec955",
           "light": "#3d7ec933",
           "highContrast": "#3d7ec9aa"
+        }
+      },
+      {
+        "id": "reviewStream.riskHigh",
+        "description": "Background of a high-severity risk in generated code.",
+        "defaults": {
+          "dark": "#e5534b55",
+          "light": "#e5534b33",
+          "highContrast": "#e5534baa"
+        }
+      },
+      {
+        "id": "reviewStream.riskMedium",
+        "description": "Background of a medium-severity risk in generated code.",
+        "defaults": {
+          "dark": "#d4a01755",
+          "light": "#d4a01733",
+          "highContrast": "#d4a017aa"
+        }
+      },
+      {
+        "id": "reviewStream.riskLow",
+        "description": "Background of a low-severity risk in generated code.",
+        "defaults": {
+          "dark": "#6aa84f44",
+          "light": "#6aa84f22",
+          "highContrast": "#6aa84f88"
         }
       }
     ]

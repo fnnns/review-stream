@@ -106,3 +106,33 @@ export function isContinuationPrompt(messages: ChatMessage[]): boolean {
     (message) => message.role === "system" && message.content.includes("continue an in-progress edit"),
   );
 }
+
+const PLAN_SYSTEM = [
+  "You write an architecture plan as JSON only.",
+  "No markdown fence, no commentary.",
+  'Shape: {"title":"string","nodes":[{"id":"string","kind":"file|module|class|function","label":"string","parent":"optional id","file":"optional path","symbol":"optional name"}],"edges":[{"from":"id","to":"id","kind":"contains|imports|calls"}]}',
+  "List the files and functions you are about to write, plus important existing modules they depend on.",
+  "Use 4 to 12 nodes. Every edge endpoint must be a node id.",
+].join("\n");
+
+/** First request: a JSON map of the feature, before any code is inserted. */
+export function buildPlanMessages(input: PromptContext): ChatMessage[] {
+  const before = input.before.length > 4000 ? input.before.slice(-4000) : input.before;
+  const after = input.after.length > 2000 ? input.after.slice(0, 2000) : input.after;
+  return [
+    { role: "system", content: PLAN_SYSTEM },
+    {
+      role: "user",
+      content: formatUserContent(
+        { ...input, before, after },
+        "Output only the JSON architecture plan for the code you would insert. Do not write the code itself.",
+      ),
+    },
+  ];
+}
+
+export function isPlanPrompt(messages: ChatMessage[]): boolean {
+  return messages.some(
+    (message) => message.role === "system" && message.content.includes("architecture plan as JSON"),
+  );
+}

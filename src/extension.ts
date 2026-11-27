@@ -24,6 +24,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("reviewStream.clearApiKey", () => controller.forgetApiKey()),
     vscode.commands.registerCommand("reviewStream.clearHighlights", () => controller.clearHighlights()),
     vscode.commands.registerCommand("reviewStream.showOutput", () => output.show()),
+    vscode.commands.registerCommand("reviewStream.showGraph", () => controller.showGraph()),
+    vscode.commands.registerCommand("reviewStream.rescanWorkspace", () => controller.rescanWorkspace()),
+    vscode.commands.registerCommand("reviewStream.reviewRisks", () => controller.runLlmRiskReview()),
   );
 }
 

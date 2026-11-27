@@ -1,10 +1,18 @@
 import * as vscode from "vscode";
 import type { ReviewConfig } from "./config";
-import { buildContinuationMessages, buildInitialMessages } from "./promptFormat";
+import { GraphPanel } from "./graph/graphPanel";
+import type { GraphLayout } from "./graph/layout";
+import { parsePlan } from "./graph/plan";
+import type { PlanDocument } from "./graph/types";
+import { scanWorkspaceSources } from "./graph/workspaceScan";
+import { analyzeInsights, type InsightModule } from "./insights";
+import { buildContinuationMessages, buildInitialMessages, buildPlanMessages } from "./promptFormat";
 import { errorMessage, isAbortError } from "./provider/errors";
 import { MockProvider } from "./provider/mock";
 import { OpenAiCompatibleProvider } from "./provider/openai";
 import type { ChatMessage, LlmProvider } from "./provider/types";
+import { buildRiskReviewMessages, newPausingFindings, parseLlmRiskReview, riskKey } from "./risk/review";
+import type { RiskFinding, RiskSeverity } from "./risk/rules";
 import { clearApiKey, readApiKey, writeApiKey } from "./secrets";
 import { StreamSanitizer } from "./session/sanitize";
 import { planResume, ReviewSession } from "./session/session";
@@ -44,6 +52,9 @@ export class ReviewController implements vscode.Disposable {
   private readonly speed: SpeedController;
   private readonly statusBar = new ReviewStatusBar();
   private readonly decoration: vscode.TextEditorDecorationType;
+  private readonly riskDecorations: Record<RiskSeverity, vscode.TextEditorDecorationType>;
+  private readonly diagnostics: vscode.DiagnosticCollection;
+  private readonly graphPanel: GraphPanel;
   private readonly listeners = new Set<Listener>();
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -63,7 +74,14 @@ export class ReviewController implements vscode.Disposable {
   private hasApiKey = false;
   private detail = "Open a file, write an instruction, and generate.";
   private speedTimer: ReturnType<typeof setTimeout> | undefined;
+  private insightTimer: ReturnType<typeof setTimeout> | undefined;
   private config: ReviewConfig;
+  private plan: PlanDocument | undefined;
+  private layout: GraphLayout | undefined;
+  private findings: RiskFinding[] = [];
+  private llmFindings: RiskFinding[] = [];
+  private seenRisks = new Set<string>();
+  private workspaceModules: InsightModule[] = [];
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -76,6 +94,15 @@ export class ReviewController implements vscode.Disposable {
       overviewRulerColor: new vscode.ThemeColor("reviewStream.aiBackground"),
       overviewRulerLane: vscode.OverviewRulerLane.Right,
     });
+    this.riskDecorations = {
+      high: riskDecoration("reviewStream.riskHigh"),
+      medium: riskDecoration("reviewStream.riskMedium"),
+      low: riskDecoration("reviewStream.riskLow"),
+    };
+    this.diagnostics = vscode.languages.createDiagnosticCollection("reviewStream");
+    this.graphPanel = new GraphPanel((id) => {
+      void this.revealNode(id);
+    });
     this.disposables.push(
       vscode.workspace.onDidChangeTextDocument((event) => this.onDocumentChange(event)),
       vscode.workspace.onDidCloseTextDocument((closed) => {
@@ -84,7 +111,10 @@ export class ReviewController implements vscode.Disposable {
           this.stop();
         }
       }),
-      vscode.window.onDidChangeVisibleTextEditors(() => this.renderDecorations()),
+      vscode.window.onDidChangeVisibleTextEditors(() => {
+        this.renderDecorations();
+        this.renderRisks();
+      }),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("reviewStream")) {
           this.applyConfig(readWorkspaceConfig());
@@ -145,6 +175,7 @@ export class ReviewController implements vscode.Disposable {
     if (this.session.phase === "streaming" || this.session.phase === "paused") {
       this.stop();
     }
+    this.stopTicker();
 
     const opened = await this.openTarget(target);
     if (!opened) {
@@ -154,15 +185,50 @@ export class ReviewController implements vscode.Disposable {
     const full = document.getText();
     this.doc = document;
     this.aiSpans = [];
+    this.findings = [];
+    this.llmFindings = [];
+    this.seenRisks.clear();
+    this.plan = undefined;
     this.session.start({
       instruction: text,
       before: full.slice(0, offset),
       after: full.slice(offset),
       regionStart: offset,
     });
-    this.detail = "Contacting the model.";
+    this.detail = this.config.planFirst ? "Asking for an architecture plan." : "Contacting the model.";
     this.log(`Start (${this.config.provider}/${this.config.model}) at offset ${offset}.`);
     this.refreshUi();
+    void this.loadWorkspaceModules();
+    if (this.config.planFirst) {
+      try {
+        const planText = await this.collectText(
+          buildPlanMessages({
+            instruction: text,
+            before: this.session.before,
+            after: this.session.after,
+            languageId: document.languageId,
+          }),
+        );
+        if (this.session.phase === "stopped") {
+          return;
+        }
+        this.plan = parsePlan(planText);
+        if (this.plan) {
+          this.log(`Plan "${this.plan.title}" with ${this.plan.nodes.length} nodes.`);
+        } else {
+          this.log("The plan response was not usable JSON. The graph will follow the parsed code.");
+        }
+      } catch (error) {
+        this.log(`Plan skipped: ${errorMessage(error)}`);
+      }
+    }
+    if (this.session.phase === "stopped") {
+      return;
+    }
+    this.publishInsights();
+    if (this.config.showGraphOnStart) {
+      this.graphPanel.show();
+    }
     const messages = buildInitialMessages({
       instruction: text,
       before: this.session.before,
@@ -308,12 +374,61 @@ export class ReviewController implements vscode.Disposable {
     this.refreshUi();
   }
 
+  showGraph(): void {
+    this.publishInsights();
+    this.graphPanel.show();
+  }
+
+  async rescanWorkspace(): Promise<void> {
+    await this.loadWorkspaceModules();
+    this.publishInsights();
+    this.graphPanel.show();
+  }
+
+  async runLlmRiskReview(): Promise<void> {
+    if (!this.doc) {
+      void vscode.window.showWarningMessage("Review Stream: open the generated file before running a risk review.");
+      return;
+    }
+    const full = this.doc.getText();
+    const start = Math.min(this.session.regionStart, full.length);
+    const end = Math.min(Math.max(this.session.regionEnd, start), full.length);
+    const code = full.slice(start, end).slice(0, 12_000);
+    if (!code.trim()) {
+      void vscode.window.showInformationMessage("Review Stream: nothing generated to review yet.");
+      return;
+    }
+    this.detail = "Asking the model for a risk review.";
+    this.refreshUi();
+    try {
+      const raw = await this.collectText(buildRiskReviewMessages(code, this.doc.languageId));
+      this.llmFindings = parseLlmRiskReview(raw, code.length);
+      this.log(`LLM risk review returned ${this.llmFindings.length} note(s).`);
+      this.detail =
+        this.llmFindings.length > 0
+          ? `Risk review added ${this.llmFindings.length} note(s).`
+          : "Risk review found nothing further.";
+    } catch (error) {
+      this.detail = errorMessage(error);
+      this.log(`Risk review failed: ${this.detail}`);
+      void vscode.window.showErrorMessage(`Review Stream: ${this.detail}`);
+    }
+    this.publishInsights();
+    this.refreshUi();
+  }
+
   dispose(): void {
     this.stop();
     this.stopTicker();
     clearTimeout(this.speedTimer);
+    clearTimeout(this.insightTimer);
     this.statusBar.dispose();
     this.decoration.dispose();
+    for (const decoration of Object.values(this.riskDecorations)) {
+      decoration.dispose();
+    }
+    this.diagnostics.dispose();
+    this.graphPanel.dispose();
     for (const disposable of this.disposables) {
       disposable.dispose();
     }
@@ -384,6 +499,7 @@ export class ReviewController implements vscode.Disposable {
       }
       this.session.markUpstreamDone();
       this.detail = this.session.phase === "completed" ? "The model finished." : "Writing the rest of the reply.";
+      this.scheduleInsights();
     } catch (error) {
       if (generation !== this.generation) {
         return;
@@ -510,8 +626,13 @@ export class ReviewController implements vscode.Disposable {
       !this.continuing
     ) {
       if (this.session.upstreamDone && !this.session.upstreamAborted) {
-        this.session.completeIfDrained();
-        this.detail = "The model finished.";
+        if (this.session.completeIfDrained()) {
+          this.detail = "The model finished.";
+          this.scheduleInsights();
+          if (this.config.llmRiskReview) {
+            void this.runLlmRiskReview();
+          }
+        }
       } else if (this.session.upstreamAborted && this.doc) {
         this.continuing = true;
         void this.continueAfterDrain().finally(() => {
@@ -593,6 +714,7 @@ export class ReviewController implements vscode.Disposable {
     const at = this.session.commit(text);
     this.aiSpans = addSpan(this.aiSpans, { start: at, end: at + text.length });
     this.pendingWrite = undefined;
+    this.scheduleInsights();
   }
 
   private async insertAt(offset: number, text: string): Promise<void> {
@@ -690,6 +812,7 @@ export class ReviewController implements vscode.Disposable {
         : "Paused. Resume continues from your edits.";
     this.log(this.detail);
     this.renderDecorations();
+    this.scheduleInsights();
     this.refreshUi();
   }
 
@@ -728,4 +851,160 @@ export class ReviewController implements vscode.Disposable {
     const stamp = new Date().toISOString();
     this.output.appendLine(`[${stamp}] ${line}`);
   }
+
+  private scheduleInsights(): void {
+    clearTimeout(this.insightTimer);
+    this.insightTimer = setTimeout(() => this.publishInsights(), 80);
+  }
+
+  private publishInsights(): void {
+    if (!this.doc) {
+      return;
+    }
+    const file = vscode.workspace.asRelativePath(this.doc.uri);
+    const result = analyzeInsights({
+      fullText: this.doc.getText(),
+      regionStart: this.session.regionStart,
+      regionEnd: this.session.regionEnd,
+      languageId: this.doc.languageId || "plaintext",
+      activeFile: file,
+      title: this.plan?.title || this.session.instruction.slice(0, 80) || "Architecture",
+      plan: this.plan,
+      modules: this.workspaceModules,
+      llmFindings: this.llmFindings,
+    });
+    this.findings = result.findings;
+    this.layout = result.layout;
+    this.graphPanel.update(result.layout);
+    this.renderRisks();
+    const fresh = newPausingFindings(result.findings, this.seenRisks, this.config.autoPauseOnRisk);
+    for (const finding of result.findings) {
+      this.seenRisks.add(riskKey(finding));
+    }
+    if (fresh.length > 0 && this.session.phase === "streaming") {
+      const first = fresh[0];
+      this.pause();
+      this.detail = `Paused on ${first.severity} risk: ${first.message}`;
+      this.log(`${this.detail} (${first.snippet})`);
+      this.refreshUi();
+    }
+  }
+
+  private renderRisks(): void {
+    if (!this.doc) {
+      return;
+    }
+    const document = this.doc;
+    const length = document.getText().length;
+    const grouped: Record<RiskSeverity, vscode.DecorationOptions[]> = { high: [], medium: [], low: [] };
+    const diagnostics: vscode.Diagnostic[] = [];
+    for (const finding of this.findings) {
+      const range = new vscode.Range(
+        document.positionAt(Math.min(finding.start, length)),
+        document.positionAt(Math.min(finding.end, length)),
+      );
+      const hover = new vscode.MarkdownString(`**${finding.message}**\n\n${finding.detail}`);
+      hover.isTrusted = true;
+      grouped[finding.severity].push({ range, hoverMessage: hover });
+      const diagnostic = new vscode.Diagnostic(range, `${finding.message}. ${finding.detail}`, toDiagnosticSeverity(finding.severity));
+      diagnostic.source = "Review Stream";
+      diagnostic.code = finding.rule;
+      diagnostics.push(diagnostic);
+    }
+    this.diagnostics.set(document.uri, diagnostics);
+    for (const editor of vscode.window.visibleTextEditors) {
+      if (editor.document.uri.toString() !== document.uri.toString()) {
+        continue;
+      }
+      for (const severity of ["high", "medium", "low"] as const) {
+        editor.setDecorations(this.riskDecorations[severity], grouped[severity]);
+      }
+    }
+  }
+
+  private async revealNode(id: string): Promise<void> {
+    const node = this.layout?.nodes.find((item) => item.id === id);
+    if (!node) {
+      return;
+    }
+    let document = this.doc;
+    const activeFile = document ? vscode.workspace.asRelativePath(document.uri) : undefined;
+    if (node.file && activeFile && node.file !== activeFile) {
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      if (folder) {
+        try {
+          document = await vscode.workspace.openTextDocument(vscode.Uri.joinPath(folder.uri, node.file));
+        } catch {
+          // The planned path may not exist yet. Stay on the file being written.
+        }
+      }
+    }
+    if (!document) {
+      return;
+    }
+    const editor = await vscode.window.showTextDocument(document, { preview: false });
+    const offset = Math.min(node.start ?? 0, document.getText().length);
+    const position = document.positionAt(offset);
+    editor.selection = new vscode.Selection(position, position);
+    editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
+  }
+
+  private async loadWorkspaceModules(): Promise<void> {
+    try {
+      this.workspaceModules = await scanWorkspaceSources();
+      this.publishInsights();
+    } catch (error) {
+      this.log(`Workspace scan skipped: ${errorMessage(error)}`);
+    }
+  }
+
+  private async collectText(messages: ChatMessage[]): Promise<string> {
+    const abort = new AbortController();
+    const previous = this.abort;
+    this.abort = abort;
+    const stopWithParent = () => abort.abort();
+    previous?.signal.addEventListener("abort", stopWithParent);
+    try {
+      const provider = await this.createProvider();
+      let text = "";
+      for await (const delta of provider.stream({
+        messages,
+        signal: abort.signal,
+        temperature: this.config.temperature,
+        maxTokens: this.config.maxTokens,
+      })) {
+        if (abort.signal.aborted || this.session.phase === "stopped") {
+          break;
+        }
+        text += delta;
+        if (text.length > 20_000) {
+          break;
+        }
+      }
+      return text;
+    } finally {
+      previous?.signal.removeEventListener("abort", stopWithParent);
+      if (this.abort === abort) {
+        this.abort = previous;
+      }
+    }
+  }
+}
+
+function riskDecoration(colorId: string): vscode.TextEditorDecorationType {
+  return vscode.window.createTextEditorDecorationType({
+    backgroundColor: new vscode.ThemeColor(colorId),
+    overviewRulerColor: new vscode.ThemeColor(colorId),
+    overviewRulerLane: vscode.OverviewRulerLane.Right,
+  });
+}
+
+function toDiagnosticSeverity(severity: RiskSeverity): vscode.DiagnosticSeverity {
+  if (severity === "high") {
+    return vscode.DiagnosticSeverity.Error;
+  }
+  if (severity === "medium") {
+    return vscode.DiagnosticSeverity.Warning;
+  }
+  return vscode.DiagnosticSeverity.Information;
 }

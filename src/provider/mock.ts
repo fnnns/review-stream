@@ -1,4 +1,5 @@
-import { BEFORE_END, BEFORE_START, extractBlock, isContinuationPrompt } from "../promptFormat";
+import { isRiskReviewPrompt } from "../risk/review";
+import { BEFORE_END, BEFORE_START, extractBlock, isContinuationPrompt, isPlanPrompt } from "../promptFormat";
 import type { ChatMessage, LlmProvider, StreamRequest } from "./types";
 
 export interface MockProviderOptions {
@@ -18,7 +19,8 @@ export class MockProvider implements LlmProvider {
   async *stream(request: StreamRequest): AsyncIterable<string> {
     const text = renderMock(request.messages);
     const size = this.options.chunkSize ?? 6;
-    const delayMs = this.options.delayMs ?? 18;
+    const planning = isPlanPrompt(request.messages) || isRiskReviewPrompt(request.messages);
+    const delayMs = planning ? 0 : (this.options.delayMs ?? 18);
     for (let index = 0; index < text.length; index += size) {
       if (request.signal.aborted) {
         return;
@@ -38,6 +40,12 @@ export function renderMock(messages: ChatMessage[]): string {
     .join("\n\n");
   const before = extractBlock(user, BEFORE_START, BEFORE_END) ?? "";
   const instruction = extractInstruction(user);
+  if (isPlanPrompt(messages)) {
+    return renderMockPlan(instruction);
+  }
+  if (isRiskReviewPrompt(messages)) {
+    return renderMockRiskReview();
+  }
   const body = sampleBody(instruction);
   if (!isContinuationPrompt(messages)) {
     return body;
@@ -52,6 +60,55 @@ function extractInstruction(user: string): string {
   return match?.[1]?.trim() || "continue the file";
 }
 
+function renderMockPlan(instruction: string): string {
+  return JSON.stringify(
+    {
+      title: instruction.slice(0, 60) || "Mock feature",
+      nodes: [
+        { id: "file", kind: "file", label: "generated.ts", file: "generated.ts" },
+        {
+          id: "reviewedResult",
+          kind: "function",
+          label: "reviewedResult",
+          parent: "file",
+          file: "generated.ts",
+          symbol: "reviewedResult",
+        },
+        {
+          id: "loadConfig",
+          kind: "function",
+          label: "loadConfig",
+          parent: "file",
+          file: "generated.ts",
+          symbol: "loadConfig",
+        },
+      ],
+      edges: [
+        { from: "file", to: "reviewedResult", kind: "contains" },
+        { from: "file", to: "loadConfig", kind: "contains" },
+        { from: "loadConfig", to: "reviewedResult", kind: "calls" },
+      ],
+    },
+    null,
+    2,
+  );
+}
+
+function renderMockRiskReview(): string {
+  return JSON.stringify({
+    findings: [
+      {
+        rule: "llm-review",
+        severity: "medium",
+        start: 0,
+        end: 28,
+        message: "Mock review note",
+        detail: "The mock provider adds this note so the optional LLM pass is visible without an API key.",
+      },
+    ],
+  });
+}
+
 function sampleBody(instruction: string): string {
   const note = instruction.replace(/\s+/g, " ").trim().slice(0, 80);
   return [
@@ -60,6 +117,11 @@ function sampleBody(instruction: string): string {
     "export function reviewedResult() {",
     `  const note = ${JSON.stringify(note)};`,
     "  return { note, reviewed: true };",
+    "}",
+    "",
+    "export function loadConfig() {",
+    '  const apiKey = "sk-live-demo-not-a-real-key";',
+    "  return { apiKey, result: reviewedResult() };",
     "}",
     "",
   ].join("\n");

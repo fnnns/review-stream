@@ -10,6 +10,15 @@ describe("parseReviewConfig", () => {
       model: "gpt-4o-mini",
       charsPerSecond: 80,
       instant: false,
+      planFirst: true,
+      showGraphOnStart: true,
+      autoPauseOnRisk: "high",
+      llmRiskReview: false,
+    });
+    expect(parseReviewConfig({ planFirst: false, autoPauseOnRisk: "off", llmRiskReview: true })).toMatchObject({
+      planFirst: false,
+      autoPauseOnRisk: "off",
+      llmRiskReview: true,
     });
     expect(parseReviewConfig({ provider: "mock", charsPerSecond: 0, instant: true }).provider).toBe("mock");
     expect(parseReviewConfig({ charsPerSecond: 0 }).charsPerSecond).toBe(1);
