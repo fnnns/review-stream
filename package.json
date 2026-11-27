@@ -1,0 +1,250 @@
+{
+  "name": "review-stream",
+  "displayName": "Review Stream",
+  "description": "Review AI-generated code while it streams into the editor. Pause, edit, and resume without losing your changes.",
+  "version": "0.1.0",
+  "publisher": "review-stream",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Machine Learning",
+    "Other"
+  ],
+  "keywords": [
+    "ai",
+    "review",
+    "stream",
+    "openai",
+    "codegen"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onView:reviewStream.sidebar",
+    "onCommand:reviewStream.start",
+    "onCommand:reviewStream.startInNewFile",
+    "onCommand:reviewStream.togglePause",
+    "onCommand:reviewStream.pause",
+    "onCommand:reviewStream.resume",
+    "onCommand:reviewStream.stop",
+    "onCommand:reviewStream.speedUp",
+    "onCommand:reviewStream.speedDown",
+    "onCommand:reviewStream.toggleInstant",
+    "onCommand:reviewStream.setApiKey",
+    "onCommand:reviewStream.clearApiKey",
+    "onCommand:reviewStream.clearHighlights",
+    "onCommand:reviewStream.showOutput"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "review-stream",
+          "title": "Review Stream",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "review-stream": [
+        {
+          "type": "webview",
+          "id": "reviewStream.sidebar",
+          "name": "Review Stream"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "reviewStream.start",
+        "title": "Review Stream: Start at Cursor",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "reviewStream.startInNewFile",
+        "title": "Review Stream: Start in New File",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "reviewStream.togglePause",
+        "title": "Review Stream: Pause / Resume",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "reviewStream.pause",
+        "title": "Review Stream: Pause",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "reviewStream.resume",
+        "title": "Review Stream: Resume",
+        "icon": "$(debug-start)"
+      },
+      {
+        "command": "reviewStream.stop",
+        "title": "Review Stream: Stop",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "reviewStream.speedUp",
+        "title": "Review Stream: Speed Up",
+        "icon": "$(chevron-up)"
+      },
+      {
+        "command": "reviewStream.speedDown",
+        "title": "Review Stream: Speed Down",
+        "icon": "$(chevron-down)"
+      },
+      {
+        "command": "reviewStream.toggleInstant",
+        "title": "Review Stream: Toggle Instant Speed",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "reviewStream.setApiKey",
+        "title": "Review Stream: Set API Key"
+      },
+      {
+        "command": "reviewStream.clearApiKey",
+        "title": "Review Stream: Clear API Key"
+      },
+      {
+        "command": "reviewStream.clearHighlights",
+        "title": "Review Stream: Clear AI Highlights"
+      },
+      {
+        "command": "reviewStream.showOutput",
+        "title": "Review Stream: Show Output"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "reviewStream.start",
+        "key": "ctrl+alt+g",
+        "mac": "ctrl+alt+g",
+        "when": "editorTextFocus || focusedView == 'reviewStream.sidebar'"
+      },
+      {
+        "command": "reviewStream.startInNewFile",
+        "key": "ctrl+alt+shift+g",
+        "mac": "ctrl+alt+shift+g",
+        "when": "editorTextFocus || focusedView == 'reviewStream.sidebar'"
+      },
+      {
+        "command": "reviewStream.togglePause",
+        "key": "ctrl+alt+;",
+        "mac": "ctrl+alt+;",
+        "when": "editorTextFocus || focusedView == 'reviewStream.sidebar'"
+      },
+      {
+        "command": "reviewStream.stop",
+        "key": "ctrl+alt+x",
+        "mac": "ctrl+alt+x",
+        "when": "editorTextFocus || focusedView == 'reviewStream.sidebar'"
+      },
+      {
+        "command": "reviewStream.speedUp",
+        "key": "ctrl+alt+=",
+        "mac": "ctrl+alt+=",
+        "when": "editorTextFocus || focusedView == 'reviewStream.sidebar'"
+      },
+      {
+        "command": "reviewStream.speedDown",
+        "key": "ctrl+alt+-",
+        "mac": "ctrl+alt+-",
+        "when": "editorTextFocus || focusedView == 'reviewStream.sidebar'"
+      },
+      {
+        "command": "reviewStream.toggleInstant",
+        "key": "ctrl+alt+i",
+        "mac": "ctrl+alt+i",
+        "when": "editorTextFocus || focusedView == 'reviewStream.sidebar'"
+      }
+    ],
+    "configuration": {
+      "title": "Review Stream",
+      "properties": {
+        "reviewStream.provider": {
+          "type": "string",
+          "enum": ["openai", "mock"],
+          "default": "openai",
+          "description": "Backend used for generation. 'mock' streams a local sample so you can try pause, speed, and resume without an API key."
+        },
+        "reviewStream.baseUrl": {
+          "type": "string",
+          "default": "https://api.openai.com/v1",
+          "description": "OpenAI-compatible API base URL. The extension calls {baseUrl}/chat/completions."
+        },
+        "reviewStream.model": {
+          "type": "string",
+          "default": "gpt-4o-mini",
+          "description": "Model name sent to the chat completions API."
+        },
+        "reviewStream.charsPerSecond": {
+          "type": "number",
+          "default": 80,
+          "minimum": 1,
+          "maximum": 20000,
+          "description": "How fast buffered text is written into the editor, in UTF-16 code units per second."
+        },
+        "reviewStream.instant": {
+          "type": "boolean",
+          "default": false,
+          "description": "Write buffered text as soon as it arrives (about 20 times per second) instead of pacing it."
+        },
+        "reviewStream.temperature": {
+          "type": "number",
+          "default": 0.2,
+          "minimum": 0,
+          "maximum": 2,
+          "description": "Sampling temperature sent to the chat completions API."
+        },
+        "reviewStream.maxTokens": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "description": "Optional max_tokens. 0 omits the field and lets the server decide."
+        },
+        "reviewStream.requestTimeoutMs": {
+          "type": "number",
+          "default": 120000,
+          "minimum": 1000,
+          "description": "Abort a generation request after this many milliseconds."
+        },
+        "reviewStream.newFileLanguage": {
+          "type": "string",
+          "default": "typescript",
+          "description": "Language id used when starting generation in a new untitled file."
+        }
+      }
+    },
+    "colors": [
+      {
+        "id": "reviewStream.aiBackground",
+        "description": "Background of text inserted by Review Stream and not later edited by you.",
+        "defaults": {
+          "dark": "#3d7ec955",
+          "light": "#3d7ec933",
+          "highContrast": "#3d7ec9aa"
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "package": "vsce package --allow-missing-repository -o review-stream.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.1",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.2.1",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
